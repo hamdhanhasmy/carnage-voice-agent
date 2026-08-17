@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Carnage Customer Support Portal</title>
+    <!-- Google Fonts: Outfit -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <!-- Custom Stylesheet -->
+    <link rel="stylesheet" href="styles.css">
+    <!-- LiveKit Client SDK via CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+</head>
+<body>
+    <div class="background-glow"></div>
+    
+    <div class="portal-container">
+        <!-- Brand Header -->
+        <header class="brand-header">
+            <h1 class="brand-logo">CARNAGE</h1>
+            <p class="brand-subtitle">High-Performance Customer Support</p>
+        </header>
+
+        <!-- Voice Call Panel -->
+        <main class="call-panel">
+            <div class="agent-avatar-container">
+                <div class="avatar-glow"></div>
+                <div class="avatar-ring"></div>
+                <div class="agent-avatar">
+                    <span class="avatar-icon">🎙️</span>
+                </div>
+            </div>
+
+            <!-- Animated Audio Pulse Waves -->
+            <div class="waves-wrapper" id="waves-wrapper">
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+                <span class="wave-bar"></span>
+            </div>
+
+            <div class="status-container">
+                <span id="status-badge" class="badge idle">Offline</span>
+                <p id="status-text">Connect to speak with the Carnage voice agent.</p>
+                <p id="timer-text" class="timer-hidden">00:00</p>
+            </div>
+
+            <!-- Call Action Button -->
+            <button id="call-btn" onclick="toggleCall()" class="btn-start">
+                <span id="btn-icon">📞</span>
+                <span id="btn-label">Start Voice Call</span>
+            </button>
+        </main>
+
+        <!-- Live Transcription Dialog -->
+        <section class="transcript-section">
+            <h2 class="section-title">Live Transcript</h2>
+            <div class="transcript-container" id="transcript-container">
+                <div class="transcript-placeholder" id="transcript-placeholder">
+                    System messages and transcripts will appear here during the call...
+                </div>
+                <div class="transcript-feed" id="transcript-feed"></div>
+            </div>
+        </section>
+    </div>
+
+    <!-- LiveKit Connection Logic -->
+    <script>
+        const Room = LivekitClient.Room;
+        const RoomEvent = LivekitClient.RoomEvent;
+        let room = null;
+        let timerInterval = null;
+        let callStartTime = null;
+
+        const callBtn = document.getElementById('call-btn');
+        const btnIcon = document.getElementById('btn-icon');
+        const btnLabel = document.getElementById('btn-label');
+        const statusBadge = document.getElementById('status-badge');
+        const statusText = document.getElementById('status-text');
+        const timerText = document.getElementById('timer-text');
+        const wavesWrapper = document.getElementById('waves-wrapper');
+        const transcriptPlaceholder = document.getElementById('transcript-placeholder');
+        const transcriptFeed = document.getElementById('transcript-feed');
+        const transcriptContainer = document.getElementById('transcript-container');
+
+        async function toggleCall() {
+            // If already connected, disconnect
+            if (room && room.state === 'connected') {
+                statusText.innerText = "Disconnecting...";
+                await room.disconnect();
+                handleDisconnect();
+                return;
+            }
+
+            try {
+                setLoadingState(true);
+                statusText.innerText = "Generating security token...";
+
+                // Fetch connection token from local server endpoint
+                const res = await fetch('/api/token');
+                if (!res.ok) {
+                    throw new Error("Failed to retrieve token from server. Run python server.py first.");
+                }
+                const data = await res.json();
+                
+                statusText.innerText = "Connecting to Carnage LiveKit channel...";
+
+                // Instantiate LiveKit Room
+                room = new Room();
+
+                // 1. Listen for real-time text stream transcriptions
+                room.registerTextStreamHandler('lk.transcription', async (reader, participantInfo) => {
+                    const message = await reader.readAll();
+                    const attributes = reader.info.attributes || {};
+                    const isFinal = attributes['lk.transcription_final'] === 'true' || attributes['lk.transcription_final'] === true;
+                    const segmentId = attributes['lk.segment_id'] || Math.random().toString();
+                    
+                    // Determine sender context
+                    const isAgent = !participantInfo.identity.startsWith('customer');
+                    const sender = isAgent ? "Carnage Support" : "You";
+                    appendTranscript(sender, message, isAgent, false, segmentId, isFinal);
+                });
+
+                // 2. Play incoming audio track subscription (Agent Speech)
+                room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+                    if (track.kind === 'audio') {
+                        track.attach();
+                        wavesWrapper.classList.add('active'); // Animate visualizer when audio track binds
+                    }
+                });
+
+                // 3. Bind connection state changes
+                room.on(RoomEvent.Disconnected, () => {
+                    handleDisconnect();
+                });
+
+                // Connect to Room
+                await room.connect(data.url, data.token);
+
+                // Publish local user microphone
+                statusText.innerText = "Enabling microphone...";
+                await room.localParticipant.setMicrophoneEnabled(true);
+
+                handleConnect();
+            } catch (err) {
+                console.error("Connection Failed:", err);
+                statusText.innerText = "Connection failed. Please verify API configurations.";
+                alert("Error connecting: " + err.message);
+                handleDisconnect();
+            } finally {
+                setLoadingState(false);
+            }
+        }
+
+        function handleConnect() {
+            statusBadge.className = "badge connected";
+            statusBadge.innerText = "Connected";
+            statusText.innerText = "Speaking with Carnage Assistant...";
+            
+            callBtn.className = "btn-stop";
+            btnIcon.innerText = "🛑";
+            btnLabel.innerText = "End Call";
+
+            // Start call duration timer
+            timerText.classList.remove('timer-hidden');
+            callStartTime = Date.now();
+            timerInterval = setInterval(updateTimer, 1000);
+
+            // Clean transcript view
+            transcriptPlaceholder.style.display = 'none';
+            transcriptFeed.innerHTML = '';
+            appendTranscript("System", "Call established successfully.", false, true);
+        }
+
+        function handleDisconnect() {
+            if (room) {
+                room = null;
+            }
+            // Clear duration timer
+            clearInterval(timerInterval);
+            timerText.classList.add('timer-hidden');
+            timerText.innerText = "00:00";
+
+            statusBadge.className = "badge idle";
+            statusBadge.innerText = "Offline";
+            statusText.innerText = "Connect to speak with the Carnage voice agent.";
+
+            callBtn.className = "btn-start";
+            btnIcon.innerText = "📞";
+            btnLabel.innerText = "Start Voice Call";
+            wavesWrapper.classList.remove('active');
+        }
+
+        function setLoadingState(loading) {
+            if (loading) {
+                callBtn.disabled = true;
+                callBtn.style.opacity = "0.7";
+                callBtn.style.cursor = "not-allowed";
+            } else {
+                callBtn.disabled = false;
+                callBtn.style.opacity = "1";
+                callBtn.style.cursor = "pointer";
+            }
+        }
+
+        function updateTimer() {
+            const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
+            const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
+            const secs = String(elapsed % 60).padStart(2, '0');
+            timerText.innerText = `${mins}:${secs}`;
+        }
+
+        function appendTranscript(sender, text, isAgent, isSystem = false, segmentId = null, isFinal = true) {
+            let bubble = segmentId ? document.getElementById(`bubble-${segmentId}`) : null;
+            
+            if (!bubble) {
+                bubble = document.createElement('div');
+                if (segmentId) {
+                    bubble.id = `bubble-${segmentId}`;
+                }
+                bubble.className = `transcript-bubble ${isSystem ? 'system' : (isAgent ? 'agent' : 'user')}`;
+                
+                const meta = document.createElement('span');
+                meta.className = 'bubble-meta';
+                meta.innerText = sender;
+
+                const content = document.createElement('p');
+                content.className = 'bubble-content';
+
+                bubble.appendChild(meta);
+                bubble.appendChild(content);
+                transcriptFeed.appendChild(bubble);
+            }
+
+            const content = bubble.querySelector('.bubble-content');
+            content.innerText = text;
+
+            if (!isFinal && !isSystem) {
+                bubble.classList.add('interim');
+            } else {
+                bubble.classList.remove('interim');
+            }
+
+            // Auto-scroll transcript window
+            transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
+        }
+    </script>
+</body>
+</html>

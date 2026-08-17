@@ -1,0 +1,6 @@
+livekit-agents
+livekit-plugins-elevenlabs>=0.7.9
+livekit-plugins-openai
+livekit-plugins-silero
+livekit-plugins-groq
+python-dotenv
